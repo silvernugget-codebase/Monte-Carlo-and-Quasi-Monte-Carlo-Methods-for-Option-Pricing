@@ -29,7 +29,3 @@ Thesis.html
 *.dpth
 *.md5
 Thesis-tikzDictionary*
-
-# The thesis source itself (body text stays local)
-Thesis.qmd
-references.bib

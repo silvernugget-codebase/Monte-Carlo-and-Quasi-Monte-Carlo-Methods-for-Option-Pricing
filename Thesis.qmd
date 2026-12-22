@@ -1,0 +1,1363 @@
+---
+title: "Monte Carlo and Quasi-Monte Carlo Integration"
+subtitle: "Pricing Discretely Monitored Arithmetic Asian Call Options in the Black--Scholes Model"
+author: "Bischoy Bert"
+date: today
+date-format: "DD MMMM YYYY"
+bibliography: references.bib
+abstract: |
+  \noindent
+  \setstretch{1.15}
+  The price of a discretely monitored arithmetic Asian call option in the Black--Scholes model is a discounted expectation under the risk-neutral measure, which can be written as a $d$-dimensional integral, where $d$ is the number of monitoring dates. We compare standard Monte Carlo (MC) with Randomized Quasi-Monte Carlo (RQMC), using the Halton, generalized Halton and Sobol point sets, each randomized by a random shift modulo 1, for dimension $d \in \{1,4,12,52,252\}$. The underlying Brownian path is generated sequentially and via the Brownian bridge construction. The closed-form price of the geometric Asian call serves as a benchmark to validate the estimators and their confidence intervals. For an at-the-money setup and $d=1$, we found that RQMC can reduce the variance by better than three orders of magnitude over standard MC. Under the sequential construction, this advantage shrinks steadily as $d$ increases and at $d = 252$ and $n=2^{16}$, the plain Halton sequence is less efficient than MC. Under the Brownian bridge, all three point sets remain far more efficient than MC across all dimensions. This difference is explained by the truncation dimension. Under the bridge, seven coordinates explain 99% of the variance for every $d \geq 12$, whereas under the sequential construction, this number grows roughly proportional to $d$. As a result, the Brownian bridge construction preserves the advantage of RQMC over MC even in very high dimensions, such as under daily price monitoring.
+  
+  \newpage
+  
+
+format:
+  pdf:
+    pdf-engine: pdflatex
+    documentclass: article
+    fontsize: 12pt
+    geometry: margin=1in
+    linestretch: 1
+    number-sections: true
+    toc-depth: 3
+    keep-tex: true
+    cite-method: natbib
+    natbiboptions: numbers,sort,compress
+    colorlinks: true
+    linkcolor: black
+    citecolor: blue
+    urlcolor: blue
+    fig-pos: "H"
+    fig-align: center
+    fig-width: 5.85
+    fig-height: 3.6
+    include-in-header:
+      text: |
+        \usepackage{float}
+        \floatplacement{table}{H}
+        \usepackage{mathtools}
+        \usepackage[section]{placeins}
+        \numberwithin{equation}{section}
+        \usepackage{caption}
+        \captionsetup{skip=4pt, belowskip=0pt, font=small}
+        \setlength{\intextsep}{8pt plus 2pt minus 2pt}
+        \setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+        \setlength{\floatsep}{8pt plus 2pt minus 2pt}
+        \AtBeginDocument{\setlength{\abovedisplayskip}{6pt plus 2pt minus 1pt}\setlength{\belowdisplayskip}{6pt plus 2pt minus 1pt}\setlength{\abovedisplayshortskip}{3pt plus 1pt}\setlength{\belowdisplayshortskip}{3pt plus 1pt}}
+        \AtBeginDocument{\pagenumbering{roman}}
+        \setcounter{tocdepth}{3}
+        \renewcommand*\contentsname{Table of contents}
+tbl-cap-location: bottom
+execute:
+  echo: false
+  message: false
+  warning: false
+  cache: true
+knitr:
+  opts_chunk:
+    autodep: true
+---
+
+```{r}
+#| label: setup
+#| include: false
+#| cache: false
+
+source("R_scripts/functions.R")
+source("R_scripts/analysis.R")
+
+library(qrng)
+library(ggplot2)
+library(dplyr)
+library(knitr)
+library(kableExtra)
+library(tikzDevice)
+options(
+  tikzDocumentDeclaration = "\\documentclass[12pt]{article}",
+  tikzLatexPackages = c(
+    getOption("tikzLatexPackages"),
+    "\\usepackage{lmodern}"
+  )
+)
+```
+
+# Danksagung {.unnumbered .unlisted}
+
+Ich bedanke mich recht herzlich bei Herrn Professor Dr. Josef Leydold für die freundliche und engagierte Betreuung dieser Bachelorarbeit, für die empfohlene Themenrichtung, die Freiheit, die Fragestellung eigenständig verfolgen zu dürfen, das hilfreiche Feedback und ganz besonders für die in Anspruch genommene Zeit und die anregenden und heiteren Gespräche.
+
+\newpage
+
+\tableofcontents
+
+\newpage
+
+\listoffigures
+
+\listoftables
+
+\clearpage
+
+\pagenumbering{arabic}
+
+# Introduction {#sec-introduction}
+
+
+Under the risk-neutral valuation principle, the arbitrage-free price of a derivative equals the discounted expectation of its payoff under a risk-neutral measure (also called *Equivalent Martingale Measure*), and any such expectation can be written as an integral. The European call option in the Black--Scholes model is a basic such example, and one of the few for which the integral can be evaluated in closed form. For the majority of contracts traded, however, no closed-form solution is known and we must resort to numerical methods to price the derivatives in question.
+
+Aside from the European option, it is rarely the case that such an integral is one-dimensional. Whenever a payoff depends on a number of different assets or on the trajectory of the underlying rather than on its terminal value alone, the integral becomes high-dimensional, depending on the number of assets or the monitoring dates (or both for certain exotic options).
+
+The payoff for a discretely monitored *arithmetic* Asian call option depends on the arithmetic mean of the underlying over a specified period of time and over a specified number of observation dates. It is a standard example of a derivative pricing problem for which a closed-form solution is unknown [@kemna1990]. For instance, weekly price monitoring over one year yields a 52-dimensional integral, whereas daily monitoring yields a 252-dimensional integral. We must rely on numerical methods to evaluate these integrals.
+
+Consider, for instance, a classical cubature rule such as the trapezoidal rule. Its integration error shrinks at a rate of $\mathcal{O}(n^{-2/d})$, where $d$ denotes the dimension of the integral and this rate quickly deteriorates as $d$ grows. The Monte Carlo (MC) method, on the other hand, is highly robust. By averaging over random samples of the target function, it achieves a convergence rate of $\mathcal{O}(n^{-1/2})$, irrespective of the dimension. This is, however, a notoriously slow rate. To gain one decimal digit of accuracy requires a hundredfold increase in sample size [@glasserman2004].
+
+Quasi-Monte Carlo (QMC) integration replaces the random points used by standard Monte Carlo with a deterministic *low-discrepancy* point set specifically designed to improve convergence by covering the integration space as evenly as possible. Unlike the standard Monte Carlo method, QMC does not provide probabilistic error bounds. Randomized Quasi-Monte Carlo (RQMC) applies random shifts such as the *random shift modulo 1* [@cranley1976] (also known as Cranley--Patterson rotation), which we will use throughout the thesis, to the point set. This largely preserves the uniformity of the point set, restores unbiasedness and enables us to construct confidence intervals [@lecuyer2009].
+
+Quasi-Monte Carlo methods have the potential to improve the convergence from $\mathcal{O}(n^{-1/2})$ for standard Monte Carlo to $\mathcal{O}(n^{-1}(\log n)^d)$ which for small $d$ is close to $\mathcal{O}(n^{-1})$ (see @glasserman2004, Section 5.1.1). For high $d$, the convergence quickly decays to the point of apparent uselessness.
+
+However, in practice QMC often outperforms Monte Carlo even in very high dimensions [@lecuyer2009]. This led to the development of the notion of *effective dimension* [@caflisch1997], essentially stating that while many financial problems require the formulation of nominally high-dimensional integrals, most of the variance is carried in a few coordinates, in which case the QMC method behaves as though the problem were low-dimensional [@lecuyer2009]. For an Asian option this becomes a question of generation of the underlying Brownian path.
+
+A discrete Brownian path is a Gaussian vector with a fixed covariance matrix and any factorization of that covariance reproduces the same distribution, but assigns the coordinates of the point set to different features of the path. The sequential construction spreads the variance roughly evenly across all $d$ coordinates whereas the Brownian bridge concentrates it in the coarse shape of the path. Combining QMC with the Brownian bridge is known to work particularly well in finance applications (see @glasserman2004, Section 5.5.2).
+
+This thesis asks:
+
+> *For a discretely monitored arithmetic Asian call on a non-dividend-paying stock in the Black--Scholes model, how does (Randomized) Quasi-Monte Carlo compare with standard Monte Carlo as the dimension of the integral grows and how much of the difference depends on how the Brownian path is constructed (sequential vs. Brownian bridge)?*
+
+We attempt to answer this question empirically by implementing numerical experiments from scratch in `R` (see Appendix \ref{sec-code}). A unified estimator framework handles standard Monte Carlo, QMC and RQMC, which differ only in the chosen point set and its randomization. The low-discrepancy sequences are generated via the `R` package `qrng` [@hofert2026]. By isolating the point set and the path-construction, we can test both independently across a wide range of problem dimensions. 
+
+Section \ref{sec-pricing-problem} formulates option pricing as an integration problem over the unit hypercube. Section \ref{sec-mc-qmc} develops the Monte Carlo and Quasi-Monte Carlo estimators and their associated error theory, and Section \ref{sec-inverse-transform} justifies the coordinate-wise inverse transform for QMC. Section \ref{sec-path-construction} constructs the discrete Brownian path sequentially and via the Brownian bridge. Section \ref{sec-effective-dimension} introduces the notion of effective dimension, Section \ref{sec-numerical-exp} presents the numerical results, and in  Section \ref{sec-conclusion} we answer the research question.
+
+# The Pricing Problem {#sec-pricing-problem}
+
+We work on a filtered probability space $\left(\Omega, \mathcal{F}, (\mathcal{F}_t)_{t \in [0,T]}, \mathbb{Q}\right)$ carrying a standard $(\mathcal{F}_t)$-Brownian motion $W = (W(t))_{t \in [0,T]}$. Consider a money market account earning continuously compounded risk-free interest $r$, and a non-dividend-paying stock. Under the risk-neutral measure $\mathbb{Q}$, the price dynamics of the stock are given by the stochastic differential equation
+
+$$
+\frac{dS(t)}{S(t)} = r dt + \sigma dW(t),
+$$ {#eq-tpp-1}
+
+with $S(0)=S_0$ and constant volatility $\sigma > 0$. Under $\mathbb{Q}$ the discounted stock price $e^{-r t} S(t)$ is a martingale and the arbitrage-free price of a claim paying $H$ at maturity $T$ is its discounted expected payoff
+
+$$
+V_0 = e^{-r T} \mathbb{E}_\mathbb{Q}[H].
+$$ {#eq-tpp-2}
+
+Applying Itô's formula to \eqref{eq-tpp-1} (see @glasserman2004, Section 3.2.1) yields the stock price at time $t$,
+
+$$
+S(t) = S_0 e^{(r - \frac12\sigma^2) t + \sigma W(t)},\qquad t\in[0,T],
+$$ {#eq-tpp-3}
+
+so that the stock price $S(t)$ is lognormally distributed under $\mathbb{Q}$.
+  
+## The European Call Option as a One-Dimensional Integral {#sec-european-call}
+
+The European call is best viewed as the base case of our pricing problem. It is effectively an Asian call option dependent on a single monitoring date that coincides with maturity. The payoff function for a European call with strike $K$ and maturity $T$ is given by
+
+$$
+H^\text{EU} = (S(T) - K)^+ = \max(S(T) - K, 0).
+$$
+
+Discounting $H^\text{EU}$ under the risk-neutral measure yields
+
+$$
+C_0^\text{EU} = e^{-rT} \mathbb{E}_\mathbb{Q} \left[(S(T) -K)^+ \right].
+$$
+
+Since $S(T)$ depends on the single Gaussian increment $W(T)$ with $W(T) \overset{d}{=} \sqrt{T}Z,\ Z \sim \mathcal{N}(0,1)$, the terminal stock price becomes
+
+$$
+S(T) = S_0 e^{(r - \frac12 \sigma^2)T + \sigma \sqrt{T} Z}.
+$$ {#eq-tpp-6}
+
+Since the exponent in \eqref{eq-tpp-6} is a normal random variable with mean $(r - \tfrac12 \sigma^2)T$ and variance $\sigma^2 T$, the probability density function of
+
+$$
+X = (r - \frac12 \sigma^2)T + \sigma \sqrt{T}Z,
+$$
+
+is given by^[Recall that a normal variable with mean $\mu$ and variance $v^2$ has density
+$(2\pi v^2)^{-1/2}\exp(-\frac{(x-\mu)^2}{2v^2})$.]
+
+$$
+p_X(x) = \frac{1}{\sqrt{2\pi \sigma^2 T}} e^{-\frac{\left(x - (r - \frac12\sigma^2)T\right)^2}{2\sigma^2 T}}.
+$$ {#eq-tpp-8}
+
+Define $g: \mathbb{R} \to [0,\infty)$ by $g(x) = (S_0 e^x - K)^+$ so that the payoff is $H^\text{EU}=g(X)$. The expectation $\mathbb{E}_\mathbb{Q}[H^\text{EU}]$ is given by
+
+$$
+\mathbb{E}_\mathbb{Q}[g(X)] = \int_{-\infty}^\infty g(x)p_X(x) dx.
+$$
+
+Substituting the payoff function and the density $p_X$ into the expectation, we can express $C_0^\text{EU}$ as the one-dimensional Gaussian integral
+
+$$
+C_0^\text{EU} = \frac{e^{-rT}}{\sqrt{2 \pi \sigma^2 T}} \int_{- \infty}^\infty (S_0 e^x -K)^+ e^{-\frac{(x-(r- \frac12 \sigma^2)T)^2}{2 \sigma^2 T}} dx.
+$$ {#eq-tpp-10}
+
+Evaluating this integral yields the classical Black--Scholes formula [@black1973; @merton1973]
+
+
+$$
+C^\text{BS} = S_0 \Phi(d_1) - K e^{-rT} \Phi(d_2),
+$$ {#eq-tpp-11}
+
+where
+
+$$
+\begin{aligned}
+d_1 &= \frac{\log\left(\frac{S_0}{K}\right) + \left(r + \frac12 \sigma^2\right)T}{\sigma \sqrt{T}}, \\
+\qquad d_2 &= d_1 - \sigma \sqrt{T},
+\end{aligned}
+$$
+
+and $\Phi(x) = \mathbb{P}(Z \leq x) = \frac{1}{\sqrt{2\pi}} \int_{-\infty}^{x} e^{-y^2/2}\ dy$ denotes the cumulative distribution function of the standard normal distribution.
+
+
+### Integrating over the Unit Interval {#sec-unit-interval}
+
+The Gaussian integral in \eqref{eq-tpp-10} is defined over $\mathbb{R}$ but for the numerical methods developed later it is much more convenient to integrate over the unit interval. We therefore apply the probability integral transform. If $U \sim \mathcal{U}(0,1)$ then
+
+$$
+Z = \Phi^{-1}(U)
+$$ {#eq-tpp-13}
+
+is a standard normal random variable. Substituting $\Phi^{-1}(u)$ for $Z$ in the terminal stock price and subsequently into the European call payoff expresses the payoff as a continuous function of $u \in (0,1)$:
+
+$$
+f^\text{EU}(u) = \left(S_0 e^{(r - \frac12 \sigma^2)T + \sigma \sqrt{T} \Phi^{-1}(u)} - K \right)^+.
+$$
+
+By applying this transformation, the call price $C_0^\text{EU}$ becomes an integral over the unit interval
+
+$$
+C_0^\text{EU} = e^{-r T} \int_0^1 f^\text{EU}(u) du.
+$$
+
+
+## The Discretely Monitored Arithmetic Asian Call {#sec-asian-call}
+
+The payoff of the European call option depends only on its terminal value $S(T)$, corresponding to a single random variable. An Asian option depends on the average value of the underlying monitored along the path and this dependence scales the dimension of the pricing integral directly with the number of monitoring dates. We fix a set of $d$ equally spaced monitoring dates
+
+$$
+0 < t_1 < \cdots < t_d = T,\qquad t_j = j \Delta t,\qquad \Delta t = \frac{T}{d},
+$$
+
+and define the discretely monitored arithmetic average
+
+$$
+\bar{S}_d = \frac{1}{d} \sum_{j=1}^d S(t_j).
+$$
+
+The initial date $t_0=0$ is excluded from the average since $S(0) = S_0$ is deterministic, and the final date $t_d$ coincides with maturity. The payoff of the arithmetic Asian call with strike $K$ and maturity $T$ is then
+
+$$
+H^\text{arith} = (\bar{S}_d - K)^+ = \left(\frac{1}{d} \sum_{j=1}^d S(t_j) - K \right)^+,
+$$
+
+and by the risk-neutral valuation formula \eqref{eq-tpp-2} its arbitrage-free price is
+
+$$
+C_0^\text{arith} = e^{-rT} \mathbb{E}_\mathbb{Q}\left[\left(\frac{1}{d} \sum_{j=1}^d S(t_j) - K \right)^+ \right].
+$$ {#eq-tpp-19}
+
+For $d = 1$, the only monitoring date is $t_1 = T$ and the payoff reduces to the European call. In that case, the payoff depends solely on the single lognormally distributed variable $S(T)$. Its distribution is known explicitly through the normal density \eqref{eq-tpp-8} and the resulting integral \eqref{eq-tpp-10} can be evaluated in closed form. For any $d > 1$, each $S(t_j)$ is again lognormal, but the payoff depends on a *sum* of lognormal variables which itself is not lognormal. There is no known closed-form expression for the density of $\bar{S}_d$ and consequently \eqref{eq-tpp-19} does not admit a known analytical solution [@kemna1990].
+
+By contrast, the price of the *geometric* Asian call option,
+
+$$
+C_0^{\text{geom}} = e^{-rT}\mathbb{E}_\mathbb{Q}\left[\left( \left(\prod_{j=1}^d S(t_j)\right)^{\frac{1}{d}} - K \right)^+ \right],
+$$
+
+can be evaluated in closed form. Because the *product* of lognormal random variables is also lognormally distributed, the geometric average of the underlying path is exactly lognormal, allowing for a closed-form solution to be obtained under the Black--Scholes model (see @glasserman2004, Section 3.2.2):
+
+$$
+\begin{aligned}
+C_0^{\text{geom}} &= e^{-rT}\left[e^{\mu_d + \frac{1}{2} v_d^2}\,\Phi(d_1) - K\,\Phi(d_2)\right], \\
+d_1 &= \frac{\mu_d - \log K + v_d^2}{v_d}, \\
+d_2 &= d_1 - v_d,
+\end{aligned}
+$$ {#eq-tpp-geom}
+
+where
+
+$$
+\mu_d = \log S_0 + \left(r - \frac{1}{2}\sigma^2\right)\frac{(d+1)T}{2d},
+\qquad
+v_d^2 = \frac{\sigma^2 T (d+1)(2d+1)}{6d^2}
+$$
+
+are the mean and variance of the logarithm of the geometric average. For $d = 1$, \eqref{eq-tpp-geom} reduces to the Black--Scholes formula \eqref{eq-tpp-11}. In our implementation, \eqref{eq-tpp-geom} is evaluated by `geometric_price()`.
+
+
+For almost all economic purposes, the arithmetic Asian option is the more practical and common version and therefore the center of this thesis. In order to evaluate it we use Monte Carlo and Quasi-Monte Carlo techniques. In the next subsection, we express the discrete path along which we monitor the price as a Gaussian vector and formulate the pricing problem as a high-dimensional integral over the unit hypercube.
+
+
+### The Discrete Path as a Gaussian Vector {#sec-gaussian-vector}
+
+By \eqref{eq-tpp-3}, each monitored price is 
+
+$$
+S(t_j) = S_0 e^{(r- \frac12 \sigma^2)t_j + \sigma W(t_j)},\ j =1,\dots, d,
+$$ {#eq-tpp-21}
+
+so that the payoff depends on the Brownian motion only through the finite-dimensional vector $\mathbf{W} = (W(t_1),\dots, W(t_d))^\top$. Since $W$ is a standard Brownian motion, $W(0) = 0$ a.s. and $W$ has independent, stationary increments with $W(t) - W(s) \sim \mathcal{N}(0,t-s)$ for $0 \leq s \leq t$. Therefore $\mathbf{W}$ is a linear transformation of independent normal increments and hence a centered Gaussian vector $\mathbf{W} \sim \mathcal{N}_d(\mathbf{0}, \boldsymbol{\Sigma})$ with covariance
+
+$$
+\Sigma_{jk} = \operatorname{Cov}(W(t_j), W(t_k)) = \min(t_j, t_k), \qquad j,k = 1,\dots,d,
+$$ {#eq-tpp-cov}
+
+so that
+
+$$
+\boldsymbol{\Sigma} = (\min(t_j, t_k))_{j,k=1}^d = \begin{pmatrix} 
+t_1 & t_1 & t_1 & \dots & t_1 \\
+t_1 & t_2 & t_2 & \dots & t_2 \\
+t_1 & t_2 & t_3 & \dots & t_3 \\
+\vdots & \vdots & \vdots & \ddots & \vdots \\
+t_1 & t_2 & t_3 & \dots & t_d
+\end{pmatrix}.
+$$
+
+Equality \eqref{eq-tpp-cov} follows from the independence of increments. For $s \leq t, \operatorname{Cov}(W(s), W(t)) = \operatorname{Cov}(W(s), W(s) + (W(t) - W(s))) = \operatorname{Var}(W(s)) = s$ (see @glasserman2004, Section 3.1.1).
+
+Let $\mathbf{A} \in \mathbb{R}^{d \times d}$ be any matrix satisfying $\mathbf{AA}^\top = \boldsymbol{\Sigma}$. Then for $\mathbf{Z} \sim \mathcal{N}_d(\mathbf{0}, \mathbf{I}_d)$ we have
+
+$$
+\mathbf{W} \overset{d}{=} \mathbf{AZ},
+$$ {#eq-tpp-23}
+
+where any $\mathbf{A}$ is called a square root of $\boldsymbol{\Sigma}$. Since any linear transformation of a normal vector is again normal, $\mathbf{AZ}$ is centered Gaussian with covariance $\mathbf{A} \mathbb{E}[\mathbf{Z}\mathbf{Z}^\top]\mathbf{A}^\top = \mathbf{A}\mathbf{I}_d \mathbf{A}^\top = \mathbf{A}\mathbf{A}^\top = \boldsymbol{\Sigma}$. Every $\mathbf{A}$ satisfying these conditions reproduces the same law for $\mathbf{W}$, hence the same price, but each assigns the $d$ independent standard normal inputs to different features of the path. In the remaining part of this section we assume $\mathbf{A}$ to be arbitrary but fixed.
+
+Substituting \eqref{eq-tpp-23} into \eqref{eq-tpp-21}, we can express each price as a function of $\mathbf{Z}$,
+
+$$
+S(t_j) = S_0 e^{(r - \frac12 \sigma^2)t_j + \sigma(\mathbf{AZ})_j}
+$$
+
+where $(\mathbf{AZ})_j = \sum_{k=1}^d A_{jk} Z_k$ denotes the $j$-th component. The payoff becomes a function of $\mathbf{Z}$, $H^\text{arith} \overset{d}{=} h_\mathbf{A}(\mathbf{Z})$ with
+
+$$
+h_\mathbf{A}(\mathbf{z}) = \left(\frac{1}{d} \sum_{j=1}^d S_0 e^{(r-\frac12 \sigma^2)t_j + \sigma(\mathbf{Az})_j} - K \right)^+.
+$$
+
+Since the components of $\mathbf{Z}$ are independent standard normal variables, their joint density $\varphi_d$ is the product of their marginal densities (see @glasserman2004, Section 2.3.1)
+
+$$
+\varphi_d(\mathbf{z}) = \prod_{j=1}^d \frac{1}{\sqrt{2 \pi}}e^{\frac{-z_j^2}{2}} = (2\pi)^{-\frac{d}{2}} e^{-\frac12\mathbf{z}^\top \mathbf{z}}.
+$$
+
+The price thus becomes
+
+$$
+C_0^\text{arith} = e^{-rT} \mathbb{E}_\mathbb{Q}[h_\mathbf{A}(\mathbf{Z})] = e^{-rT} \int_{\mathbb{R}^d} h_\mathbf{A}(\mathbf{z}) \varphi_d(\mathbf{z}) d\mathbf{z}.
+$$ {#eq-tpp-27}
+
+
+### Integrating over the Unit Hypercube {#sec-unit-hypercube}
+
+The inverse transform extends coordinate-wise to $d$ dimensions and converts the Gaussian integral \eqref{eq-tpp-27} into an integral over the unit hypercube. For $\mathbf{u} = (u_1,\dots,u_d)^\top \in (0,1)^d$ we define the inverse as:
+
+$$
+\Phi^{-1}(\mathbf{u}):= (\Phi^{-1}(u_1), \dots, \Phi^{-1}(u_d))^\top.
+$$
+
+Notice that $\Phi^{-1}:(0,1) \to \mathbb{R}$ is a bijection with $\Phi^{-1}(u) \to -\infty$ as $u \to 0$ and $\Phi^{-1}(u) \to \infty$ as $u \to 1$. To prevent any computational problems within our experiments and for the sake of unified notation we work on the *open* cube $(0,1)^d$. Since the boundaries of the unit-hypercube have Lebesgue measure zero, excluding them does not affect the value of the integral. Half-open or closed  intervals are only introduced when we cannot avoid them.
+
+If $\mathbf{U}$ is uniformly distributed on $(0,1)^d$ its components are i.i.d. $\mathcal{U}(0,1)$ variables, so by \eqref{eq-tpp-13} the components of $\Phi^{-1}(\mathbf{U})$ are i.i.d. $\mathcal{N}(0,1)$, i.e. $\Phi^{-1}(\mathbf{U}) \overset{d}{=} \mathbf{Z} \sim \mathcal{N}_d(\mathbf{0}, \mathbf{I}_d)$. Applying this substitution yields the payoff as a function of $\mathbf{u} \in (0,1)^d$,
+
+$$
+\begin{aligned}
+f_\mathbf{A}(\mathbf{u}) &= h_\mathbf{A}(\Phi^{-1} (\mathbf{u})) \\
+&= \left(\frac{1}{d} \sum_{j=1}^d S_0 e^{(r - \frac12 \sigma^2)t_j + \sigma(\mathbf{A} \Phi^{-1}(\mathbf{u}))_j} - K \right)^+.
+\end{aligned}
+$$ {#eq-tpp-payoff-u}
+
+The density of $\mathbf{U}$ is the product of the densities of its independent components, each equal to $1$ on $(0,1)$, so it equals $1$. The expectation of $f_\mathbf{A}(\mathbf{U})$ is therefore an unweighted integral, and the price becomes
+
+$$
+\begin{aligned}
+C_0^\text{arith} &= e^{-rT} \mathbb{E}_\mathbb{Q}[f_\mathbf{A}(\mathbf{U})] \\ 
+&= e^{-rT} \int_{(0,1)^d} f_\mathbf{A}(\mathbf{u}) d \mathbf{u} = e^{-rT} \int_0^1 \cdots \int_0^1 f_\mathbf{A}(u_1,\dots,u_d)du_1\dots du_d,
+\end{aligned}
+$$ {#eq-tpp-30}
+
+where the Gaussian weight $\varphi_d$ has been absorbed into the integrand through $\Phi^{-1}$. Equation \eqref{eq-tpp-30} is the object of study for the rest of this thesis. The following sections are concerned with choosing the points at which to evaluate and average over $f_\mathbf{A}$ and choosing matrix $\mathbf{A}$, i.e., how to construct the underlying Brownian path.
+
+
+# Monte Carlo and Quasi-Monte Carlo Integration {#sec-mc-qmc}
+
+In the previous section, we formulated the price of the Asian call option as an integral over the $d$-dimensional unit hypercube. We now introduce the Monte Carlo method to approximate this integral. We write $f = f_\mathbf{A}$ for the integrand of \eqref{eq-tpp-30} so that the price becomes $C_0^\text{arith} = e^{-rT} I(f)$. The Monte Carlo estimator for $I(f)$ takes the generic form:
+
+$$
+I(f) = \int_{(0,1)^d} f(\mathbf{u}) d\mathbf{u} \approx \hat{I}_n(f)= \frac{1}{n} \sum_{i=1}^n f(\mathbf{x}_i).
+$$ {#eq-mc-estimator}
+
+Standard Monte Carlo, Quasi-Monte Carlo and Randomized Quasi-Monte Carlo differ only in how the points $\mathbf{x}_1,\dots,\mathbf{x}_n$ are chosen. Standard Monte Carlo draws the points at random whereas Quasi-Monte Carlo instead uses a carefully chosen deterministic low-discrepancy point set and Randomized Quasi-Monte Carlo randomizes the deterministic points in order to recover the probabilistic properties necessary to estimate a useful integration error and construct confidence intervals. The latter might sound counterintuitive at first but when done carefully can yield tremendous improvements in terms of efficiency and accuracy. 
+
+## The Monte Carlo Estimator {#sec-mc-estimator-subsec}
+
+In standard Monte Carlo, the integral $I(f)$ is interpreted as an expectation and the points are drawn at random. Let $\mathbf{U}_1, \dots, \mathbf{U}_n \overset{\text{iid}}{\sim} \mathcal{U}\left((0,1)^d\right)$, i.e. the points are *independent and identically distributed* on $(0,1)^d$. Then the estimator \eqref{eq-mc-estimator} becomes
+
+$$
+\hat{I}_n(f) = \frac{1}{n} \sum_{i=1}^n f(\mathbf{U}_i)
+$$
+
+and if $f$ is integrable over $(0,1)^d$, then by the strong law of large numbers
+
+$$
+\hat{I}_n(f) \longrightarrow I(f)
+$$
+
+a.s., as $n \to \infty$. If $f(\mathbf{U})$ is square-integrable, its variance is given by
+
+$$
+\sigma_f^2 = \int_{(0,1)^d} (f(\mathbf{u}) - I(f))^2 d \mathbf{u} < \infty.
+$$
+
+Since the $f(\mathbf{U}_i)$ are i.i.d., the variance of the sum is the sum of the variances and the variance of the Monte Carlo estimator becomes
+
+$$
+\operatorname{Var}(\hat{I}_n(f)) = \operatorname{Var}\left(\frac{1}{n} \sum_{i=1}^n f(\mathbf{U}_i)\right)
+= \frac{1}{n^2} \sum_{i=1}^n \operatorname{Var}(f(\mathbf{U}_i))
+= \frac{\sigma_f^2}{n}.
+$$ {#eq-mc-var}
+
+Equation \eqref{eq-mc-var} describes how the estimation variance scales as $n$ grows. The standard deviation of $\hat{I}_n(f)$,
+
+$$
+\sqrt{\operatorname{Var}(\hat{I}_n(f))} = \frac{\sigma_f}{\sqrt{n}} = \mathcal{O}(n^{-1/2}),
+$$ {#eq-mc-convergence}
+
+quantifies the convergence of the estimator. Since $f(\mathbf{U}_i)$ are i.i.d. with mean $I(f)$ and variance $0 < \sigma_f^2 < \infty$, the Central Limit Theorem guarantees asymptotic normality for the estimator $\hat{I}_n(f)$:
+
+$$
+\sqrt{n} \frac{\hat{I}_n(f) - I(f)}{\sigma_f} \overset{d}{\longrightarrow} \mathcal{N}(0,1),
+$$
+
+
+as $n \to \infty$. Consequently, $\hat{I}_n(f) - I(f)$ is approximately normally distributed with mean $0$ and standard deviation $\sigma_f/\sqrt{n}$. In practice $\sigma_f$ would be unknown and must therefore be estimated using the sample standard deviation which is given by
+
+$$
+\hat{\sigma}_f = \sqrt{\frac{1}{n -1} \sum_{i=1}^n (f(\mathbf{U}_i) - \hat{I}_n(f))^2}.
+$$ {#eq-sigma-hat}
+
+This is a consistent estimator of $\sigma_f$. Writing $\hat{\sigma}_f^2 = \frac{n}{n-1}\left(\frac{1}{n} \sum_{i=1}^n f(\mathbf{U}_i)^2 - \hat{I}_n(f)^2 \right)$, the strong law of large numbers gives $\frac{1}{n} \sum_{i=1}^n f(\mathbf{U}_i)^2 \to \mathbb{E}[f(\mathbf{U})^2]$ and $\hat{I}_n(f) \to I(f)$, so $\hat{\sigma}_f^2 \to \mathbb{E}[f(\mathbf{U})^2] - I(f)^2 = \sigma_f^2$ a.s. Consistency of $\hat{\sigma}_f$ follows by continuity of the square root. It follows that $\frac{\sigma_f}{\hat{\sigma}_f} \to 1$, a.s., as $n \to \infty$. This allows us to apply Slutsky's theorem^[If $X_n \overset{d}{\to} X$ and $Y_n \overset{p}{\to} c$, then $X_n Y_n \overset{d}{\to} cX$.], substituting $\hat{\sigma}_f$ for $\sigma_f$, i.e., $\sqrt{n} \frac{\hat{I}_n(f) - I(f)}{\sigma_f} \cdot \frac{\sigma_f}{\hat{\sigma}_f} = \sqrt{n} \frac{\hat{I}_n(f) - I(f)}{\hat{\sigma}_f}$, and preserve the asymptotic normality:
+
+$$
+\sqrt{n} \frac{\hat{I}_n(f) - I(f)}{\hat{\sigma}_f} \overset{d}{\longrightarrow} \mathcal{N}(0,1).
+$$
+
+Replacing the unknown $\frac{\sigma_f}{\sqrt{n}}$ by its sample estimate, $\frac{\hat{\sigma}_f}{\sqrt{n}}$ allows us to construct an asymptotic $(1 - \alpha)$ confidence interval
+
+$$
+\mathbb{P}\left( I(f) \in \left(\hat{I}_n(f) \pm z_{1-\frac{\alpha}{2}} \cdot \frac{\hat{\sigma}_f}{\sqrt{n}} \right) \right) \longrightarrow 1 -\alpha,
+$$ {#eq-mc-ci}
+
+as $n \to \infty$, where $z_{ 1-\alpha/2}$ denotes the $1 - \frac{\alpha}{2}$ quantile of the standard normal distribution.
+
+### Convergence {#sec-mc-convergence-subsubsec}
+
+The accuracy of an estimator is typically measured by the root-mean-square error (RMSE), the square root of the mean squared error (MSE), which balances bias and variance (see @glasserman2004, Section 1.1.3). Since the Monte Carlo estimator is unbiased, the MSE is exactly equal to its variance and the RMSE is the standard deviation in \eqref{eq-mc-convergence}:
+
+$$
+\operatorname{RMSE}(\hat{I}_n(f)) = \sqrt{\mathbb{E}\left[(\hat{I}_n(f) - I(f))^2 \right]} = \frac{\sigma_f}{\sqrt{n}} = \mathcal{O}(n^{-\frac12})
+$$
+
+The Monte Carlo estimator therefore converges at the rate of $\mathcal{O}(n^{-1/2})$, which is a slow rate for many computational problems but unlike deterministic quadrature rules, it does not suffer from the curse of dimensionality, because it does not depend on dimension $d$.
+
+
+
+## Quasi-Monte Carlo
+
+QMC differs from standard Monte Carlo in that it makes no attempt to mimic true randomness but deliberately aims at generating points that cover the unit hypercube as evenly as possible. These evenly distributed point sets are called *highly uniform point sets* (HUPS) or *low-discrepancy point sets*. Pseudo-random points, used in standard Monte Carlo, naturally cluster and leave gaps (see @fig-pseudo-quasi-2d) whereas HUPS are designed to avoid that. The deterministic nature of QMC renders the entire probabilistic error analysis of Section \ref{sec-mc-estimator-subsec} inapplicable for its purposes. The error $\hat{I}_n(f) - I(f)$ is no longer a random variable but a single fixed number, bounded deterministically.
+
+```{r}
+#| label: fig-pseudo-quasi-2d
+#| fig-cap: '200 pseudo-random points (left) and the first 200 points of the two-dimensional Halton sequence (right). Pseudo-random points cluster in some regions and leave empty gaps in others, whereas quasi-random points are specifically designed to avoid that.'
+#| fig-scap: 'Pseudo-random vs. quasi-random points'
+#| dev: tikz
+
+radical_inverse <- function(n, base){
+  sapply(
+    n,
+    function(x){
+      val <- 0
+      f <- 1 / base
+      while(x > 0){
+        val <- val + (x %% base) * f
+        x <- x %/% base
+        f <- f/ base
+      }
+      val
+    }
+  )
+}
+
+
+
+n <- 200
+
+set.seed(1)
+
+x_pseudo <- runif(n)
+y_pseudo <- runif(n)
+
+x_halton <- radical_inverse(1:200, 2)
+y_halton <- radical_inverse(1:200, 3)
+
+par(mfrow = c(1, 2), pty = "s", mar = c(2.5, 2.5, 2, 1))
+
+plot(
+  x_pseudo,
+  y_pseudo,
+  main = "Pseudo-Random Points",
+  cex.main = 0.9,
+  xlab = "",
+  ylab = "",
+  xlim = c(0,1),
+  ylim = c(0,1),
+  pch = 1,
+  cex = 0.6
+)
+
+plot(
+  x = x_halton,
+  y = y_halton,
+  main = "Quasi-Random Points (Halton)",
+  cex.main = 0.9,
+  xlab = "",
+  ylab = "",
+  xlim = c(0,1),
+  ylim = c(0,1),
+  pch = 1,
+  cex = 0.6
+)
+
+
+```
+
+
+Let $P_n = \{\mathbf{q}_1,\dots,\mathbf{q}_n\} \subset (0,1)^d$ denote a HUPS. Then the Quasi-Monte Carlo estimator is given by
+
+$$
+\int_{(0,1)^d} f(\mathbf{u}) d\mathbf{u} \approx \frac{1}{n} \sum_{i=1}^n f(\mathbf{q}_i),
+$$
+
+where $\mathbf{q}_i$ are carefully chosen deterministic points, typically the first $n$ points from a *low-discrepancy sequence* or a *low-discrepancy point set* of fixed length $n$. The quality of the QMC estimator depends primarily on how uniformly the point set covers the hypercube. In the next section we define the notion of uniformity more precisely.
+
+### Discrepancy {#sec-discrepancy}
+
+The minimal requirement on a low-discrepancy sequence is that it yields a convergent method:
+
+$$
+\lim_{n \to \infty} \frac{1}{n} \sum_{i=1}^n f(\mathbf{q}_i) = \int_{(0,1)^d} f(\mathbf{u}) d\mathbf{u},
+$$
+
+for  $f$ from some function space, say $f\in C([0,1]^d)$. This is the case if and only if for every axis-parallel box $B = \prod_{j=1}^d [a_j, b_j) \subseteq [0,1)^d$, the fraction of the first $n$ points that land in $B$ tends to its volume,
+
+$$
+\frac{\#\{\mathbf{q}_i \in B \}}{n} \longrightarrow \lambda(B) = \prod_{j=1}^d (b_j - a_j),
+$$ {#eq-qmc-uniformity}
+
+as $n\to \infty$. The numerator, $\#\{\mathbf{q}_i \in B \}$, denotes the number of indices $1\leq i\leq n$ for which $\mathbf{q}_i$ lies in $B$. Since $\lambda(B) = \int_{(0,1)^d} \mathbf{1}_B(\mathbf{u})d\mathbf{u}$, condition \eqref{eq-qmc-uniformity} states that the estimator \eqref{eq-mc-estimator} is asymptotically valid for the indicator of every box. A sequence with this property is called *uniformly distributed*, i.e., reproducing the volume of every box is the minimal sense in which the points must fill the hypercube.
+
+Uniform distribution is an asymptotic property. For our purposes, we need to quantify for finite $n$, how far a point set is from filling the hypercube. *Discrepancy* measures the largest gap between the fraction of points in a set and the volume of that set, taken over a family of sets. If we restrict our attention to boxes anchored at the origin, so that $[\mathbf{0},\mathbf{b}) = \prod_{j=1}^d[0,b_j)$, we get the *star discrepancy*
+
+$$
+D^*_n(\mathbf{q}_1,\dots,\mathbf{q}_n) = \sup_{\mathbf{b} \in [0,1)^d} \left|\frac{\#\{\mathbf{q}_i \in[\mathbf{0},\mathbf{b}) \}}{n} - \prod_{j=1}^d b_j \right|,
+$$
+
+which is the worst-case error, over all anchored boxes when integrating the indicator $\mathbf{1}_{[\mathbf{0},\mathbf{b})}$. By a classical result (see @niederreiter1992, Section 2.1) a sequence $(\mathbf{q}_i)_{i\in \mathbb{N}}$ is uniformly distributed if and only if
+
+$$
+\lim_{n \to \infty} D^*_n(\mathbf{q}_1,\dots,\mathbf{q}_n) = 0.
+$$
+
+
+The smaller the star discrepancy, the more uniform the point set. Following @glasserman2004, Section 5.1.1, a sequence is called a *low-discrepancy sequence* if its first $n$ points satisfy
+
+$$
+D_n^* = \mathcal{O}\left(n^{-1} (\log n)^d \right),
+$$
+
+which, up to the logarithmic factor, is of order $n^{-1}$. Deterministic low-discrepancy sequences therefore converge faster than the rate of $n^{-1/2}$ of standard Monte Carlo, at least for moderate $d$, for which some authors put the upper-limit at 40, while others put it much lower (see @glasserman2004, Section 5.1.1).
+
+
+### Variation 
+
+Naturally, the QMC error should shrink the more evenly the points cover the hypercube. But since the same points are used for every integrand, uniformity is only half the story and the other half depends on the integrand itself. An erratic integrand can become problematic if it spikes or drops sharply in between sample points for instance. This function-specific behavior is measured by the *variation of $f$ in the sense of Hardy and Krause*, denoted by $V_{\text{HK}}$. We refer to @glasserman2004, Section 5.1.3 for its general definition. For $d = 1$ and continuously differentiable $f$, it reduces to the function's ordinary total variation
+
+$$
+V_{\text{HK}}(f) = \int_0^1 |f'(u)|\,du \leq \sup_{u \in (0,1)} |f'(u)|.
+$$ {#eq-var-1d}
+
+In higher dimensions, $V_{\text{HK}}$ adds up the variation of $f$ along each coordinate as well as the variation from interactions between coordinates. A smooth integrand has small variation, while one that behaves erratically has large variation. If $f$ is unbounded or has a non-axis-parallel jump, the variation becomes infinite [@lecuyer2009].
+
+The Koksma--Hlawka inequality [@koksma1942; @hlawka1961] formalizes the relationship between the integration error, the variation of the function and the discrepancy of the point set.
+
+
+
+::: {#thm-Koksma-Hlawka}
+
+## Koksma--Hlawka Inequality
+
+Let $f:[0,1]^d \to \mathbb{R}$ have finite variation in the sense of Hardy and Krause, then for any $\mathbf{q}_1,\dots,\mathbf{q}_n \in (0,1)^d$,
+
+$$
+\left| \frac{1}{n} \sum_{i=1}^n f(\mathbf{q}_i) -  \int_{(0,1)^d} f(\mathbf{u}) d\mathbf{u} \right| \leq V_{\text{HK}} (f) D^*_n(\mathbf{q}_1,\dots,\mathbf{q}_n)
+$$ {#eq-qmc-koksma}
+
+:::
+
+See @niederreiter1992, Theorems 2.11 and 2.12 for a proof and for the fact that this bound can generally not be improved. The Koksma--Hlawka inequality splits the error into one factor depending only on the integrand and one depending only on the chosen points. For a given integrand, the primary quantity we can control is $D^*_n$, and a low-discrepancy point set gives the rate $|\hat{I}_n(f) - I(f)| = \mathcal{O}(n^{-1}(\log n)^d)$ as shown in Section \ref{sec-discrepancy}.
+
+
+**A Brief Note on Practicality**  
+Although \eqref{eq-qmc-koksma} can be understood as the deterministic counterpart to the probabilistic error bound \eqref{eq-mc-ci}, it is of no practical use for computing actual error bounds. Both $V_{\text{HK}}(f)$ and $D^*_n$ are very difficult to compute, possibly more so than the integral itself. By contrast, $\hat{\sigma}_f$ comes as a byproduct of the simulation. @glasserman2004, Section 5.1.3, states that even in cases where $V_{\text{HK}}(f)$ and $D^*_n$ are known, the Koksma--Hlawka bound is often found to severely overestimate the true integration error, whereas the central limit theorem generally provides a highly useful measure in the standard Monte Carlo estimate. Finally, the condition that $V_{\text{HK}}(f)$ be finite is often violated in option pricing applications [@lecuyer2009] and the Koksma--Hlawka inequality becomes a practically meaningless statement of $|\hat{I}_n(f) - I(f)| \leq \infty$. Our payoff function in \eqref{eq-tpp-payoff-u} itself grows unbounded in $\exp(\dots\Phi^{-1}(\mathbf{u}))$ as $u_j \to 1$.
+
+Consequently, the Koksma--Hlawka inequality is immaterial as an error bound and rather serves as a motivation for why point sets of low-discrepancy are important in the first place.
+
+
+### The Halton Sequence
+
+There are many well-known low-discrepancy point sets. They generally fall into two categories: sequences, which are based on digit expansions in a chosen integer base, and so-called lattice rules, which rely on modular arithmetic and generating vectors.  For this thesis, we restrict our attention to the Halton, generalized Halton and Sobol sequences, which are readily available for computational experiments in the `qrng` package [@hofert2026]. In the following, we will detail the construction of the (plain) Halton sequence, as it is a very straightforward construction, serving as a simple example of how a HUPS can be generated.
+
+::: {#def-rif}
+
+## Radical Inverse Function
+
+Let $b \geq 2$ denote an integer base. Then every integer $k \geq 0$ has a unique digit representation
+
+$$
+k = \sum_{i=0}^\infty a_i b^i,\qquad a_i \in \{0,1,\dots,b-1\},
+$$
+
+in base $b$, where the sum is actually a finite sum. The radical inverse function $\phi_b(k)$ mirrors this representation about the radix point, more formally
+
+$$
+\phi_b(k) = \sum_{i=0}^\infty a_i b^{-i-1}.
+$$
+
+:::
+
+The radical inverse function maps every $k \geq 0$ into $[0,1)$ with $\phi_b(0) = 0$ and $\phi_b(k) \in(0,1)$ for $k \geq 1$ (see @glasserman2004, Section 5.1.2).
+
+::: {#def-vdc}
+
+## Van der Corput Sequence in Base b
+
+Let $b \geq 2$ denote an integer base. Then the sequence $S_b = x_1, x_2, \dots$ with $x_k = \phi_b(k)$ is called the Van der Corput sequence in base $b$.
+
+:::
+
+The Van der Corput sequence fills $(0,1)$ by repeated subdivision.^[We start at $k=1$ because $x_0=\phi_b(0)=0$ would be mapped to $-\infty$ by $\Phi^{-1}$. Asymptotically nothing changes; $\{x_0,\dots,x_{n-1}\}$ and $\{x_1,\dots,x_n\}$ differ in a single point, so the fraction of points in any box, and hence $D_n^*$, changes by at most $1/n$.]
+
+All Van der Corput sequences are low-discrepancy sequences (see @glasserman2004, Section 5.1.2), i.e. for all $b \geq 2$, $D_n^*(S_b) = \mathcal{O}(n^{-1} \log n)$ with an implicit constant depending only on $b$.
+
+The Halton sequence generalizes the Van der Corput sequence into $d$ dimensions with a different base $b_j$ in each coordinate.
+
+::: {#def-halton-seq}
+
+## The Halton Sequence
+
+For dimension $d \geq 1$, let $b_1, b_2,\dots,b_d$ be pairwise coprime integers $b_i \geq 2$, and define the Halton sequence by
+
+$$
+\mathbf{x}_k = (\phi_{b_1}(k),\phi_{b_2}(k),\dots,\phi_{b_d}(k)) \in (0,1)^d,\qquad \text{for all } k \geq 1.
+$$
+
+:::
+
+The condition that $b_i$ be pairwise coprime is a necessary condition for the sequence to fill the hypercube. Following Glasserman's example (see @glasserman2004, Section 5.2.1), the two-dimensional sequence defined by $b_1=2$ and $b_2 = 6$ leaves $[0,\frac{1}{2}) \times [\frac{5}{6},1) \subset [0,1)^2$ completely devoid of any points. Among the infinitely many tuples that can be formed, smaller bases are always preferred over larger ones, so that we always choose $b_1,b_2,\dots,b_d$ to be the first $d$ primes $2,3,5,7,\dots ,p_d$, where $p_d$ denotes the $d$-th prime number (see @fig-halton-2d).
+
+```{r}
+#| label: fig-halton-2d
+#| fig-cap: 'First twelve points of the 2D Halton sequence (bases 2 and 3).'
+#| fig-scap: 'First 12 points of the 2D Halton sequence'
+#| dev: tikz
+
+par(
+  pty = "s",
+  ps = 12,
+  cex.axis = 1,
+  cex.lab = 1
+)
+
+k <- 1:12
+x <- radical_inverse(k, 2)
+y <- radical_inverse(k, 3)
+
+par(pty = "s")
+plot(
+  x,
+  y,
+  pch = 16,
+  cex = 0.5,
+  xlim = c(0,1),
+  ylim = c(0,1),
+  xaxt = "n",
+  yaxt = "n",
+  xlab = r"($\phi_2(k)$)",
+  ylab = r"($\phi_3(k)$)"
+)
+
+# Wrapping the fractions in $ ensures they use the native LaTeX math font
+axis(
+  1,
+  at = c(0, 1/4, 1/2, 3/4, 1),
+  labels = c("$0$", "$1/4$", "$1/2$", "$3/4$", "$1$")
+)
+
+axis(
+  2,
+  at = c(0, 1/3, 2/3, 1),
+  labels = c("$0$", "$1/3$", "$2/3$", "$1$"),
+  las = 1
+)
+
+abline(
+  v = c(1/4, 1/2, 3/4),
+  h = c(1/3, 2/3),
+  col = "gray80",
+  lty = 3
+)
+```
+
+### Generalized Halton and Sobol
+
+A common problem among low-discrepancy sequences is that they tend to become less uniform in higher dimensions although some constructions suffer more drastically than others, the Halton sequence being one of them. Since its $j$-th coordinate is a Van der Corput sequence in base $p_j$, it runs through monotone segments of length $p_j$, since $\phi_{p_j}(k) = \frac{k}{p_j}$ for $k < p_j$. Because of that, coordinates with large and nearby bases move very closely together. Under weekly monitoring, for instance, each point consists of 52 coordinates, the last two of which use bases $p_{51} = 233$ and $p_{52}=239$. The first 232 points of their projection lie on a single line and the first 1024 on a handful of parallel segments that leave most of the unit square empty (see @fig-halton-ghalton-sobol-proj).
+
+
+```{r}
+#| label: fig-halton-ghalton-sobol-proj
+#| fig-cap: 'First 1024 points of three 52-dimensional sequences, projected onto coordinates 51 and 52: Halton (bases 233 and 239), generalized Halton and Sobol.'
+#| fig-scap: 'Projection of quasi-random points in higher dimensions'
+#| fig-height: 2.3
+#| dev: tikz
+
+radical_inverse_vectorized <- function(k, base){
+  x <- numeric(length(k))
+  f <- 1 / base
+  while(
+    any(k > 0)
+  ){
+    x <- x + (k %% base) * f
+    k <- k %/% base
+    f <- f / base
+  }
+  x
+}
+
+n <- 2^10
+k <- 1:n
+set.seed(67)
+
+proj <- list(
+  "Halton" = cbind(
+    radical_inverse_vectorized(k, 233),
+    radical_inverse_vectorized(k, 239)
+  ),
+  "Generalized Halton" = qrng::ghalton(n, d = 52)[, 51:52],
+  "Sobol" = qrng::sobol(n, d = 52)[, 51:52]
+)
+
+par(
+  mfrow = c(1, 3),
+  pty = "s",
+  mar = c(2.5, 2.5, 2, 0.5)
+)
+
+for(name in names(proj)){
+  plot(
+    proj[[name]],
+    main = name,
+    cex.main = 0.9,
+    xlab = "",
+    ylab = "",
+    xlim = c(0, 1),
+    ylim = c(0, 1),
+    pch = 16,
+    cex = 0.2
+  )
+}
+
+```
+
+There are several constructions that resolve this defect. Two examples are the *generalized Halton* sequence and the *Sobol* sequence [@sobol1967]. The generalized Halton sequence keeps the prime bases of the Halton sequence but scrambles the digits of each coordinate in a coordinate-specific way, which breaks up the monotone segments. The Sobol sequence avoids large bases altogether by using only base 2 in every coordinate, with the coordinates differing in how the binary digits are combined. The Sobol sequence has proven particularly effective in financial engineering applications and @glasserman2004, Section 5.5.2, points out the potential effectiveness of combining Sobol sequences with the Brownian bridge construction, something we will get back to later.^[Another construction available in the `qrng` package is the *Korobov* rule, which belongs to the family of lattice rules and generates all coordinates from a single integer multiplier; since this multiplier has to be tuned separately for each $n$, we do not include it in our experiments [@lecuyer2009]. For a detailed construction of these point sets we refer to @glasserman2004, Chapter 5 and to @faure2009 for the generalized Halton sequence.]
+
+
+## Randomized Quasi-Monte Carlo {#sec-rqmc}
+
+As we already established, the QMC error $\hat{I}_n(f) - I(f)$ is a fixed but unknown number and we cannot derive any helpful information on the estimation error. RQMC resolves this problem by randomizing the HUPS in such a way that (i) every point is uniformly distributed on $(0,1)^d$, which makes the estimator unbiased, while (ii) preserving its low-discrepancy as much as possible. Randomizing independently yields i.i.d. estimates and in doing so we are able to recover a probabilistic error analysis following Section \ref{sec-mc-estimator-subsec}. In the following, we describe a simple such randomization proposed by @cranley1976, known as *Cranley--Patterson rotation* or *random shift modulo 1*.
+
+
+
+::: {#def-random-shift-mod1}
+## Random Shift Modulo 1
+
+Let $\mathbf{q}_1,\dots,\mathbf{q}_n \in [0,1)^d$ and $\boldsymbol{\Delta} \sim \mathcal{U}((0,1)^d)$. The randomly shifted point set is given by
+
+$$
+\tilde{\mathbf{q}}_i = (\mathbf{q}_i + \boldsymbol{\Delta}) \mod1,\qquad i = 1,\dots, n,
+$$
+
+where $\tilde{\mathbf{q}}_i  \in (0,1)^d$ a.s.
+:::
+
+The random shift geometrically translates the entire point set onto the torus, i.e., any point that is pushed beyond 1 in any coordinate re-enters at 0 and all relative positions are preserved modulo 1. Each shifted point is uniformly distributed. For a fixed $q \in [0,1)$, the map $u \mapsto (q + u) \mod1$ is a measure-preserving bijection of $[0,1)$, therefore $(q_{i,j} + \Delta_j) \mod1 \sim \mathcal{U}(0,1)$, independently across $j$. As a result, $\mathbb{E}[f(\tilde{\mathbf{q}}_i)] = I(f)$ and the shifted estimator is unbiased even though its points are dependent.
+
+To estimate the error, we repeat the shift with $M$ independent draws of $\boldsymbol{\Delta}$, yielding $M$ independent replicates of the point set and the RQMC estimator
+
+$$
+\begin{aligned}
+\hat{I}_n^{(\ell)}(f) &= \frac{1}{n} \sum_{i = 1}^n f\left((\mathbf{q}_i + \boldsymbol{\Delta}_\ell) \mod1 \right), \\
+\hat{I}_{n,M}(f) = \frac{1}{M}\sum_{\ell = 1}^M \hat{I}_n^{(\ell)}(f) &= \frac{1}{Mn} \sum_{\ell=1}^M \sum_{i=1}^n f((\mathbf{q}_i + \boldsymbol{\Delta}_\ell) \mod 1).
+\end{aligned}
+$$
+
+
+The replicates $\hat{I}_n^{(1)}(f),\dots, \hat{I}_n^{(M)}(f)$ are i.i.d. and unbiased with variance $\sigma^2_n = \operatorname{Var}(\hat{I}_n^{(\ell)}(f))$, which we estimate by the sample standard deviation
+
+$$
+\hat{\sigma}_n = \sqrt{\frac{1}{M-1}\sum_{\ell=1}^M \left(\hat{I}_n^{(\ell)}(f) - \hat{I}_{n,M}(f) \right)^2}.
+$$
+
+Analogous to \eqref{eq-mc-ci}, we can construct an asymptotically valid $(1-\alpha)$ confidence interval
+
+$$
+\hat{I}_{n,M}(f) \pm z_{1- \frac{\alpha}{2}} \frac{\hat{\sigma}_n}{\sqrt{M}}.
+$$
+
+The error estimate relies only on the independence of the replicates, not on the shifted point set. Following @lecuyer2009, the choice of $M$ and $n$ for a total of $n M$ evaluations depends on what our main target is: If our goal is to estimate the integral $I(f)$ itself, a larger $n$ is usually more valuable, since it improves the accuracy of the estimator $\hat{I}_{n,M}(f)$ and $M$ should be chosen between 5 and 25. If, however, a more accurate estimate for the variance is needed, as for instance when comparing the efficiencies of RQMC and MC, it makes more sense to choose a larger $M$. 
+
+To compare the efficiencies of RQMC and MC at *equal cost*, measured in function evaluations, we look at the *Variance Reduction Factor* (VRF) of RQMC over MC. RQMC uses a total of $nM$ evaluations. With the same number of points, standard MC has variance $\sigma_f^2 /(nM)$, whereas RQMC has variance $\sigma_n^2/M$. The VRF is given by the ratio of the two:
+
+$$
+\operatorname{VRF}_n = \frac{\sigma_f^2 / (nM)}{\sigma_n^2 / M} = \frac{\sigma_f^2}{n \sigma_n^2}.
+$$
+
+Since the number of replicates $M$ cancels, $\operatorname{VRF}_n$ depends on the integrand, the chosen point set and $n$. Its interpretation is straightforward: Standard MC needs $\operatorname{VRF}_n$ times as many evaluations to achieve the same variance as RQMC.
+
+The random shift modulo 1 is not the only possible randomization technique. There are numerous different techniques that are tailored to the sequence's specific construction, such as digital scrambling for digital sequences and random shifts for lattice rules (see @glasserman2004, Section 5.4). However, we apply a standard random shift to all three sets to ensure that any observed differences in efficiency are from the point sets themselves. Because `qrng`'s implementation of the plain and generalized Halton sequence automatically applies a random digital shift to the Halton sequence, making it technically an RQMC sequence by default, we generate it once with a fixed seed to establish a deterministic baseline to which we then apply our uniform shift. We generate the point sets via `qmc_points()` and the shift via `cp_rotation()`.
+
+Conveniently enough, the random shift also eliminates a boundary problem associated with `qrng`'s Sobol point set. Because it contains the origin, $\Phi^{-1}$ would map $0$ to $-\infty$, whereas after applying the shift, every coordinate lies in $(0,1)$ a.s.^[In floating-point arithmetic, $(q+\Delta_j) \mod 1$ can be exactly $0$ with a tiny probability (about $2^{-16}$ per coordinate and shift for the $2^{16}$ Sobol points). The implementation moves such a value to $2^{-53}$, the mirror image of the largest double below $1$, so that $\Phi^{-1}$ stays finite.]
+
+
+# Inversion Sampling {#sec-inverse-transform}
+
+In standard Monte Carlo, any algorithm that transforms uniform random numbers into standard normal variates produces the same distribution of the estimator, so the choice becomes a question of speed and efficiency. In Quasi-Monte Carlo, however, the transformation becomes part of the integrand itself [@leydold2005]. To preserve the structure of a $d$-dimensional low-discrepancy point set, the transformation must (i) use a fixed number of uniforms per path, so that the dimension of the integral is well defined, and (ii) preserve the uniformity of the point set in the target distribution.
+
+The inverse transform method,
+
+$$
+X = F^{-1}(U),\quad U\sim \mathcal{U}(0,1),
+$$
+
+requires knowing the quantile function $F^{-1}$, which is often unavailable in closed form and is rarely the fastest method, whereas acceptance--rejection needs only the density and is among the most widely applicable and efficient techniques (see @glasserman2004, Section 2.2; @leydold2005).
+
+For QMC, the two are not equivalent. Inversion, $z_{i,j} = \Phi^{-1}(q_{i,j})$, satisfies both conditions. Since $\Phi^{-1}$ is continuous and strictly increasing, it maps $(0,1)$ to $\mathbb{R}$ one-to-one, using exactly one uniform per variate.
+
+Acceptance--rejection satisfies neither. Proposals are rejected at random, making the number of uniforms per variate unbounded and the dimension of the integral no longer well defined (see @glasserman2004, Section 2.2.2). Moreover, the act of accepting or rejecting introduces discontinuities into the integrand, which can drastically reduce QMC's convergence [@leydold2005].
+
+Because the components of $\mathbf{Z}$ are independent, applying $\Phi^{-1}$ coordinate-wise is enough for our purposes. For general dependent distributions, one would have to invert conditional distributions step by step [@leydold2005]. In our case, the dependence of the path is introduced afterwards by the linear map $\mathbf{W} = \mathbf{AZ}$ with $\mathbf{AA}^\top = \boldsymbol{\Sigma}$. We evaluate $\Phi^{-1}$ numerically via `R`'s `qnorm`. The remaining freedom lies in the choice of $\mathbf{A}$.
+
+
+# Brownian Path Construction {#sec-path-construction}
+
+Recall from Section \ref{sec-gaussian-vector} that pricing the discretely monitored Asian option on the grid $t_j = j \Delta t$ with $\Delta t = \frac{T}{d},\ j = 1,\dots,d$, requires the Gaussian vector $\mathbf{W} = (W(t_1),\dots,W(t_d)) \sim \mathcal{N}_d(\mathbf{0},\boldsymbol{\Sigma})$ with covariance $\Sigma_{jk} = \min(t_j,t_k)$. By \eqref{eq-tpp-23}, any matrix $\mathbf{A} \in \mathbb{R}^{d \times d}$ satisfying $\mathbf{A} \mathbf{A}^\top = \boldsymbol{\Sigma}$ generates a valid path through $\mathbf{W} = \mathbf{AZ}$, where $\mathbf{Z} = \Phi^{-1}(\mathbf{U})$ with $\mathbf{U} \sim \mathcal{U}((0,1)^d)$.
+
+In standard Monte Carlo, the choice of $\mathbf{A}$ is irrelevant to the accuracy of the estimator. Because the standard normal distribution $\mathcal{N}_d(\mathbf{0}, \mathbf{I}_d)$ is invariant under orthogonal transformations, every factorization $\mathbf{A}\mathbf{A}^\top = \mathbf{\Sigma}$ produces the same law for $\mathbf{W}$ and therefore the same integrand variance $\sigma_f^2$. In the QMC setting, however, we cannot interchange the coordinates of a low-discrepancy point set. As can be seen in @fig-halton-ghalton-sobol-proj, the uniformity of low-discrepancy sequences degrades in higher dimensions. Because the $k$-th column of $\mathbf{A}$ determines how the $k$-th normal input $Z_k = \Phi^{-1}(U_k)$ enters the path $\mathbf{W}$, changing $\mathbf{A}$ alters the integrand $f_\mathbf{A}(\mathbf{u})$ in \eqref{eq-tpp-30} and redistributes the variance of the payoff across the coordinates of the unit hypercube (see @glasserman2004, Section 3.1). The goal in QMC is therefore to choose $\mathbf{A}$ such that the first few coordinates capture the bulk of the variance of the trajectory.
+
+
+## The Sequential Construction {#sec-sequential}
+
+The sequential construction (also known as the random walk construction) generates $\mathbf{W}$ in chronological order using the independent increments of Brownian motion. Starting from $W(0) = 0$, the path on an equally spaced grid with step size $\Delta t = T/d$ is built recursively via
+
+$$
+W(t_j) = W(t_{j-1}) + \sqrt{\Delta t} Z_j,\quad j = 1,\dots,d,
+$$ {#eq-brownian-seq}
+
+yielding the cumulative sum $W(t_j) = \sqrt{\Delta t} \sum_{k = 1}^j Z_k$, which corresponds to the linear transformation $\mathbf{W} = \mathbf{A}_{\text{seq}} \mathbf{Z}$ with the lower-triangular Cholesky factor of $\boldsymbol{\Sigma}$,
+
+$$
+\mathbf{A}_{\text{seq}} = \sqrt{\Delta t} \begin{pmatrix}
+1 & 0 & \cdots & 0 \\
+1 & 1 & \cdots & 0 \\
+\vdots & \vdots & \ddots & \vdots \\
+1 & 1 & \cdots & 1
+\end{pmatrix},
+$$
+
+
+since $(\mathbf{A}_\text{seq}\mathbf{A}_\text{seq}^\top)_{jk} = \Delta t \min(j,k) =  \min(t_j,t_k)$.
+
+The recursive construction \eqref{eq-brownian-seq} evaluates the product $\mathbf{A}_\text{seq} \mathbf{Z}$ in $\mathcal{O}(d)$ operations rather than $\mathcal{O}(d^2)$ via matrix multiplication (see @glasserman2004, Section 3.1.1).
+
+Under this construction, the $j$-th coordinate of the point set drives the increment over $[t_{j-1}, t_j]$ and nothing else. All increments have the same variance $\Delta t$. The terminal value $W(T) = \sqrt{\Delta t} \sum_{j=1}^d Z_j$ is the combined result of all $d$ coordinates and as $d$ grows, the variance of the path is spread over ever more coordinates, each carrying less of it.
+
+## The Brownian Bridge Construction {#sec-brownian-bridge}
+
+Since only the joint law of $\mathbf{W}$ matters, we can generate its components in any order we want, provided each is drawn from its conditional distribution, given the values already generated. The Brownian bridge construction uses this freedom to build the path by iteratively refining the path from coarse to fine, as demonstrated in @fig-bb-levels. The first coordinate determines the endpoint $W(T) = \sqrt{T}Z_1$. Each subsequent point $t_m$ is filled in between its two nearest already-generated neighbors $t_l < t_m < t_r$ with $W(t_0) = 0$. The conditional law of $W(t_m)$ given all values generated so far depends only on $W(t_l)$ and $W(t_r)$ and it is normal:
+
+$$
+W(t_m) = \frac{(t_r - t_m) W(t_l) + (t_m - t_l) W(t_r)}{t_r - t_l} + \sqrt{\frac{(t_m - t_l) (t_r - t_m)}{t_r - t_l}} Z_k,
+$$ {#eq-brownian-bb}
+
+where $Z_k$ is the next unused coordinate. The variance is therefore allocated such that $W(T)$ carries most of it, i.e. $W(T) \sim \mathcal{N}(0,T)$, and the conditional variance at each midpoint interpolation is a quarter of the interval length, e.g. $W(\frac{T}{2}) | (W(0), W(T)) \sim \mathcal{N}(\frac{1}{2} W(T), \frac{T}{4})$, so it halves with each level of refinement. This is the crucial difference to the sequential construction. The Brownian bridge allocates most of its variance in the first few coordinates instead of spreading it (approximately) evenly across all coordinates, making it an ideal construction in combination with QMC as it allows the lower and more uniform dimensions to capture the bulk of the variance in hopes of giving us a faster convergence and a more accurate estimate.
+
+If $d$ is a power of two, midpoint interpolation \eqref{eq-brownian-bb} generates
+
+
+$$
+\begin{aligned}
+W(T) &= \sqrt{T} Z_1, \\
+W\left(\frac{T}{2}\right) &= \frac{1}{2}(W(0) + W(T)) + \sqrt{\frac{T}{4}}Z_2 = \frac{\sqrt{T}}{2}Z_1 + \frac{\sqrt{T}}{2}Z_2, \\
+W\left(\frac{T}{4} \right) &= \frac{1}{2}\left(W(0) + W\left(\frac{T}{2} \right) \right) + \sqrt{\frac{T}{8}} Z_3 = \frac{\sqrt{T}}{4}Z_1 + \frac{\sqrt{T}}{4}Z_2 + \sqrt{\frac{T}{8}}Z_3, \\
+W\left(\frac{3T}{4} \right) &= \frac{1}{2}\left(W\left(\frac{T}{2}\right) + W(T) \right) + \sqrt{\frac{T}{8}}Z_4 = \frac{3 \sqrt{T}}{4}Z_1 + \frac{\sqrt{T}}{4}Z_2 + \sqrt{\frac{T}{8}} Z_4, \\
+&\vdotswithin{=}
+\end{aligned}
+$$ {#eq-bb-matrix}
+
+For general $d$, such as $d = 52$, we can bisect each index interval $[l,r]$ at $m = \lfloor \frac{l+r}{2} \rfloor$.
+
+Construction \eqref{eq-bb-matrix} corresponds to some matrix $\mathbf{A}_\text{BB}$ with $\mathbf{A}_\text{BB} \mathbf{A}_\text{BB}^\top = \boldsymbol{\Sigma}$. As with the Cholesky factor, it is not needed explicitly. The recursive construction \eqref{eq-brownian-bb} computes $\mathbf{A}_\text{BB}\mathbf{Z}$ in $\mathcal{O}(d)$ operations per path, the same order as in \eqref{eq-brownian-seq} (see @glasserman2004, Section 3.1.1). Both constructions are implemented in `paths()` and selected by the argument `construction`.
+
+```{r}
+#| label: fig-bb-levels
+#| fig-cap: 'Brownian bridge up to *level* 6. The same path is refined level by level. Level $k$ adds $2^{k-1}$ midpoints between the existing points. The dotted line connects $W(0)=0$ and $W(T)$.'
+#| fig-scap: 'Brownian bridge construction'
+#| dev: tikz
+#| fig-width: 5.85
+#| fig-height: 4
+
+bb_path <- function(Z, t){
+  d <- length(Z)
+  W <- numeric(d + 1)
+  W[d + 1] <- sqrt(t[d + 1]) * Z[1]
+  left <- 0
+  right <- d
+  i <- 1
+  j <- 2
+  while(i <= length(left)){
+    l <- left[i]
+    r <- right[i]
+    i <- i + 1
+    if(r - l < 2) next
+    m <- (l + r) %/% 2
+    tl <- t[l + 1]
+    tm <- t[m + 1]
+    tr <- t[r + 1]
+    
+    W[m + 1] <- ((tr - tm) * W[l + 1] + (tm - tl) * W[r + 1]) / (tr - tl) + sqrt(((tm - tl) * (tr - tm)) / (tr - tl) ) * Z[j]
+    
+    j <- j + 1
+    left <- c(left, l, m)
+    right <- c(right, m, r)
+  }
+  W
+}
+
+
+set.seed(13)
+L <- 6
+N <- 2^L
+tt <- seq(0, 1, length.out = N + 1)
+W <- bb_path(rnorm(N), tt)
+
+par(
+  mfrow = c(2, 3),
+  mar = c(2, 2, 1.5, 0.5),
+  oma = c(1.5, 1.5, 0, 0)
+)
+
+for(k in 1:L){
+  idx <- seq(1, N + 1, by = N / 2^k)
+  plot(
+    NA,
+    xlim = c(0, 1),
+    ylim = range(W),
+    xlab = "",
+    ylab = "",
+    xaxt = "n",
+    yaxt = "n",
+    main = paste0("$k = ", k, "$")
+  )
+  segments(
+    0,
+    0,
+    1,
+    W[N + 1],
+    col = "red",
+    lty = 3
+  )
+  lines(
+    tt[idx],
+    W[idx],
+    col = "blue"
+  )
+}
+
+mtext("$t$",    side = 1, outer = TRUE)
+mtext("$W(t)$", side = 2, outer = TRUE)
+
+
+```
+
+
+# Effective Dimension {#sec-effective-dimension}
+
+As we already established, the Koksma--Hlawka inequality and the theory surrounding QMC predict very high integration errors when dimensions are big or when the function we want to integrate does not behave neatly, both of which should theoretically lead to poor performance when attempting to evaluate integral \eqref{eq-tpp-30}. One explanation for the empirical success of QMC methods is that, if only a limited number of dimensions in a nominally high-dimensional problem are significantly important for the final result, then QMC might actually behave very similarly to a low-dimensional integration problem (see @leobacher2014, Section 8.2). Under the Brownian bridge, the first coordinate determines the terminal value of the path, the first few determine its general shape and the remaining majority of the coordinates only add finer detail. If the bulk of the payoff's variance is captured by the first few coordinates, QMC integrates the most decisive part of the integrand accurately, and the part that depends on the later, poorly integrated coordinates, contributes little to the error. This observation is made precise through the notion of *effective dimension* [@caflisch1997].
+
+Let $\mathbf{U} \sim \mathcal{U}((0,1)^d)$ and for $s = 1,\dots, d$ let
+
+$$
+g_s(u_1,\dots,u_s) = \mathbb{E} \left[f(\mathbf{U})\ |\ U_1 = u_1, U_2 = u_2,\dots, U_s = u_s\right]
+$$
+
+be the best prediction of the payoff, given only the first $s$ coordinates. Its variance
+
+$$
+\tau_s^2 = \operatorname{Var}\left(g_s(U_1,\dots, U_s) \right)
+$$
+
+is the part of $\sigma_f^2$ explained by the first $s$ coordinates, i.e. $\frac{\tau_s^2}{\sigma_f^2} = R^2$ of this prediction. It increases in $s$ and for $s=d$, becomes $\tau_d^2 = \sigma_f^2$. The *truncation dimension* of $f$ is the smallest $s$ for which the first $s$ coordinates explain at least 99% of the variance,
+
+$$
+d_t = \min\{s:\tau_s^2 \geq 0.99\sigma_f^2\}
+$$
+
+
+While the truncation dimension depends on $\mathbf{A}$, the total variance does not. For every valid $\mathbf{A}$, $f_\mathbf{A}(\mathbf{U}) = h_\mathbf{A}(\mathbf{Z})$ with $\mathbf{Z} = \Phi^{-1}(\mathbf{U})$ and $\mathbf{AZ} \sim \mathcal{N}_d(\mathbf{0}, \boldsymbol{\Sigma})$, so $\sigma_f^2$ does not depend on the construction and only its distribution over the coordinates changes. Since $Z_1$ determines $W(t_1)$ in the sequential construction and $W(T)$ in the Brownian bridge construction, we expect $d_t$ to be substantially smaller under the Brownian bridge. 
+
+Following @wang2003, the truncation dimension can be estimated numerically. Let $\mathbf{V}$ be an independent copy of $\mathbf{U}$ and let $\mathbf{U}^{(s)} = (U_1,\dots, U_s, V_{s+1},\dots, V_d)$ share the first $s$ coordinates with $\mathbf{U}$. Given $U_1,\dots,U_s$, the payoffs $f(\mathbf{U})$ and $f(\mathbf{U}^{(s)})$ are independent with common conditional mean $g_s$, so by the law of total covariance $\operatorname{Cov}(f(\mathbf{U}), f(\mathbf{U}^{(s)})) = \tau_s^2$. Since $\mathbf{U}^{(s)}$ is again uniform, $f(\mathbf{U}^{(s)})$ has the same law as $f(\mathbf{U})$, and therefore
+
+$$
+\sigma_f^2 - \tau_s^2 = \frac{1}{2} \mathbb{E}\left[\left(f(\mathbf{U}) - f(\mathbf{U}^{(s)}) \right)^2 \right].
+$$
+
+Replacing the expectation by a sample mean over $n$ independent draws estimates the unexplained share $1 - \frac{\tau_s^2}{\sigma_f^2}$ for every $s$ from the same draws of $\mathbf{U}$ and $\mathbf{V}$. This estimator is implemented in `unexplained_share()`.
+
+# Numerical Experiments {#sec-numerical-exp}
+
+We now test the developed theory. For each dimension $d$, we price the Asian call option with standard MC and RQMC, each one with a sequential and a Brownian bridge construction. Each simulated path yields both the arithmetic and the geometric payoff. The geometric call option is computed in closed form and serves as a benchmark against which we can measure the error. 
+
+## Setup
+
+We fix an at-the-money base case with the following parameters:
+
+- $S_0 = 100$
+- $K = 100$
+- $r = 0.05$
+- $\sigma = 0.2$
+- $T = 1$
+
+and run the experiment for $d \in \{1, 4, 12, 52, 252\}$, where $d=1$ corresponds to a European call option depending on the terminal date only, and the remaining $d$ representing quarterly, monthly, weekly and daily price monitoring, respectively.
+
+Each estimator is evaluated at $n = 2^8, 2^9,\dots,2^{16}$. This is to account for the Sobol point sets, whose first $2^m$ points form a net (see @glasserman2004, Section 5.1.4). Both Halton variants are generated using `qrng::ghalton()`, whose built-in random digital shift we freeze with a fixed seed to obtain a purely deterministic point set with Halton's higher-dimensional defect, as demonstrated in @fig-halton-ghalton-sobol-proj, intact. For the sake of simplicity, we randomize all three point sets by the same random shift modulo 1 with $M = 100$ replications, instead of each point set's native randomization in `qrng`. Our results therefore compare the point sets under one common randomization and need not represent the maximum efficiency they can achieve.
+
+Since MC and RQMC are unbiased estimators, their RMSE equals the standard deviation of a single $n$-point estimate, which we estimate by $\hat{\sigma}_n$ across the $M$ replicates. We measure the efficiency by the $\operatorname{VRF}_n = \frac{\sigma_f^2}{n \sigma_n^2}$ with $\sigma_f^2$ estimated from the MC runs. Following @lecuyer2009, we choose a large $M=100$, since our goal is to compare the variances rather than estimating $I(f)$ as accurately as possible. All estimates are discounted payoffs, i.e., prices. 
+
+For both MC and RQMC, $n$ denotes the number of points in a single estimate, which is replicated $M$ times with independent random points (MC) or independent shifts (RQMC). Thus $\hat{\sigma}_n$ refers to a single $n$-point estimate, while the reported prices and confidence intervals average all $M$ replicates and are based on $nM$ evaluations. Note that in order to save computation, each replicate generates one point set of length $2^{16}$ (for RQMC, each replicate shifts the same fixed point set) and evaluates the estimator at its first  $n = 2^8,\dots,2^{16}$ points, making the estimates for different $n$ nested. All runs are generated by `run_experiment()` in `experiments.R`, and the tables and figures by the functions in `analysis.R` (see Appendix \ref{sec-code}).
+
+
+
+
+```{r}
+#| label: load-results
+#| include: false
+
+results100 <- readRDS("results/results100.rds")
+effdim <- readRDS("results/effdim.rds")
+summ_arith <- summarise_runs(results100, "arithmetic") |> 
+  add_vrf()
+summ_geo <- summarise_runs(results100, "geometric")
+```
+
+## Validation and Prices
+
+The fact that the geometric Asian call option has a closed-form solution allows us to benchmark our estimators and error-analysis against it. In @fig-validation we compare MC and RQMC for the above defined setup at $d = 52$ and the sequential construction. All four estimates approximate the exact price better as $n$ grows. @tbl-coverage shows that the share of confidence intervals containing the exact price is close to the nominal $95\%$ for every estimator, showing that the RQMC estimators are as reliable as those of MC.^[Each share is based on 9 sample sizes times 5 dimensions times 2 constructions minus $9 \cdot 1 \cdot 1$ gives 81, since both constructions are exactly the same for $d=1$ and are therefore only counted once. If the true coverage is $95\%$, such a share has a standard error of roughly $\sqrt{0.95 \cdot 0.05 / 81} \approx 0.024$. Note that intervals are not independent. At different $n$ they share the same replicates and both constructions use the same random numbers, therefore potentially underestimating the actual standard error.]
+
+
+```{r}
+#| label: fig-validation
+#| fig-cap: 'Geometric Asian call at $d = 52$ with the sequential construction. Estimates include 95% confidence bands. Dotted: exact price.'
+#| fig-scap: 'Geometric Asian call option; illustrative validation plot'
+#| dev: tikz
+
+plot_validation(summ_geo, dim = 52, cons = "Sequential")
+```
+
+```{r}
+#| label: tbl-coverage
+#| tbl-cap: 'Share of the confidence intervals for the geometric call that contain the exact price, across all $d$ and both constructions.'
+#| dev: tikz
+
+coverage(summ_geo, by = "method") |> 
+  kbl(
+    format = "latex",
+    digits = 3,
+    booktabs = TRUE,
+    escape = FALSE,
+    col.names = c(
+      "Estimator",
+      "Coverage",
+      "Intervals"
+    )
+  ) |> 
+  kable_styling(font_size = 11, latex_options = "hold_position")
+```
+
+
+@tbl-prices reports the prices of the arithmetic option at $n = 2^{16}$. For $d = 1$, where both payoffs reduce to the European call option, the estimates agree with the exact price. For every $d > 1$, the arithmetic price is necessarily greater than the geometric price per the AM--GM inequality and both decrease in $d$.
+
+```{r}
+#| label: tbl-prices
+#| tbl-cap: 'Asian call prices from $nM$ evaluations ($n = 2^{16}$, $M = 100$) $\pm$ the half-width 95\% confidence band. MC uses the sequential construction, RQMC the Sobol sequence with the Brownian bridge.'
+#| dev: tikz
+
+price_table(summ_arith) |> 
+  kbl(
+    format = "latex",
+    booktabs = TRUE,
+    escape = FALSE,
+    align = "rrrr",
+    col.names = c(
+      "d",
+      "Geometric (exact)",
+      "Arithmetic, MC",
+      "Arithmetic, RQMC"
+    )
+  )|> 
+  kable_styling(font_size = 11, latex_options = "hold_position")
+```
+
+
+## Convergence and Efficiency
+
+@fig-convergence shows how, under daily monitoring, the hardest case, the standard deviation of a single estimate shrinks as $n$ grows and @tbl-rates lists the empirical rates for all $d$. MC follows the slope of $-\frac12$ for every $d$ and both constructions, since the construction does not change the law of the path. Under the sequential construction, the generalized Halton and Sobol sequences retain a modest advantage over MC at $d = 252$ and the (plain) Halton sequence is less efficient than MC. Under the Brownian bridge, on the other hand, all three QMC methods lie far below MC and converge much faster. In @tbl-rates, the RQMC rates start close to $1$ at $d = 1$ and decline as $d$ grows, but hold up very well above $0.5$ under the bridge.
+
+```{r}
+#| label: fig-convergence
+#| fig-cap: 'Standard deviation (RMSE) of a single $n$-point estimate of the arithmetic call at $d=252$. Dashed: slope $- \frac12$ anchored at the MC value at $n = 2^8$.'
+#| fig-scap: 'Log-log-convergence plot for arithmetic call at $d=252$'
+#| dev: tikz
+
+plot_error(summ_arith, dim = 252)
+```
+
+```{r}
+#| label: tbl-rates
+#| tbl-cap: 'Empirical convergence: negative slope of a least-squares fit of $\log \hat{\sigma}_n$ on $\log n$.'
+#| dev: tikz
+
+rates_table(summ_arith) |> 
+  select(- construction) |> 
+  kbl(
+    format = "latex",
+    booktabs = TRUE,
+    escape = FALSE,
+    align = "lrrrrr",
+    col.names = c(
+      "",
+      "$d = 1$",
+      "$d = 4$",
+      "$d = 12$",
+      "$d = 52$",
+      "$d = 252$"
+    )
+  ) |> 
+  pack_rows("Sequential", 1, 4) |> 
+  pack_rows("Brownian Bridge", 5,8)|> 
+  kable_styling(font_size = 11, latex_options = "hold_position")
+```
+
+@fig-vrf and @tbl-vrf compare the efficiency at $n = 2^{16}$. For $d=1$ both constructions are identical and all three point sets reduce to the same randomly shifted one-dimensional Van der Corput sequence in base 2, i.e. their VRFs are equal in distribution and  RQMC reduces the variance by roughly $6{,}000$ to $7{,}500$. The spread among the three VRFs at $d = 1$ is purely due to noise, whereas for higher $d$, where the point sets begin to differ, the differences are systematic.^[Note that for approximately normal replicates, $(M-1)\hat\sigma_n^2/\sigma_n^2 \sim \chi^2_{M-1}$, so a sample variance based on $M$ replicates has a relative standard error of about $\sqrt{\frac{2}{M-1}} \approx 0.14$ for $M=100$, so for any given $d$, VRFs are only comparable up to roughly $\sqrt{2} \cdot 0.14 \approx 0.2$.] Under the sequential construction, the VRF declines steadily with $d$ with the Halton sequence dropping below 1 for $d=252$. Under the Brownian bridge, we see much better efficiency at larger $d$. The VRF falls far less steeply and appears to flatten beyond $d=12$. Even at $d = 252$, the Sobol + Brownian bridge combination results in a VRF of $\approx 1{,}000$, strongly indicating that the construction plays a crucial role in preserving QMC's efficiency.
+
+
+```{r}
+#| label: fig-vrf
+#| fig-cap: "Variance reduction factor of RQMC over MC at $n = 2^{16}$ (log scales). Below the dashed line, RQMC is less efficient than MC."
+#| fig-scap: 'VRFs of RQMC over MC at $n=2^{16}$'
+#| dev: tikz
+
+plot_vrf(summ_arith)
+```
+
+
+```{r}
+#| label: tbl-vrf
+#| tbl-cap: "VRFs at $n=2^{16}$, rounded to two significant digits."
+#| dev: tikz
+
+vrf_table(summ_arith) |> 
+  kable(
+    format = "latex",
+    booktabs = TRUE,
+    linesep = "",
+    escape = FALSE,
+    align = "llrrrrr",
+    col.names = c(
+      "Construction",
+      "Point Set",
+      "$d = 1$",
+      "$d = 4$",
+      "$d = 12$",
+      "$d = 52$",
+      "$d = 252$"
+    )
+  ) |> 
+  kable_styling(font_size = 11, latex_options = "hold_position")
+```
+
+## Effective Dimension
+
+The truncation dimension offers an explanation for the divergence between the efficiencies of the sequential and Brownian bridge constructions. We estimate the unexplained share $1 - \frac{\tau_s^2}{\sigma_f^2}$ of the arithmetic payoff from $2^{16}$ independent pairs $(\mathbf{U}, \mathbf{V})$ as outlined in Section \ref{sec-effective-dimension}. @fig-effdim shows the unexplained share against $s$ and @tbl-effdim lists the resulting truncation dimensions.
+
+```{r}
+#| label: fig-effdim
+#| fig-cap: 'Share of the variance of the arithmetic payoff not explained by the first $s$ coordinates. The dashed line marks  the 1% level that defines the truncation dimension $d_t$.'
+#| fig-scap: 'Truncation dimension and share of unexplained variance'
+#| dev: tikz
+
+
+plot_effective_dim(effdim)
+```
+
+```{r}
+#| label: tbl-effdim
+#| tbl-cap: 'Truncation dimension $d_t$ of the arithmetic payoff.'
+#| dev: tikz
+
+truncation_dim(effdim) |> 
+  pivot_wider(
+    names_from = d,
+    values_from = d_t
+  ) |> 
+  kable(
+    format = "latex",
+    booktabs = TRUE,
+    escape = FALSE,
+    col.names = c(
+      "Construction",
+      "$d = 1$",
+      "$d = 4$",
+      "$d = 12$",
+      "$d = 52$",
+      "$d = 252$"
+    )
+  )|> 
+  kable_styling(font_size = 11, latex_options = "hold_position")
+```
+
+Under the Brownian bridge, only a handful of leading coordinates explain 99% of the variance for every level of $d$, and more than that, for $d \geq 12$, $d_t$ remains unchanged at 7, strongly indicating that RQMC effectively integrates a function of a few variables in its leading coordinates, where all three point sets are well distributed. @lecuyer2009 cites @wang2006 showing that in a simplified model, under the Brownian bridge, (geometric average, zero strike), the effective dimension stays bounded as $d \to \infty$ with $T$ fixed and furthermore notes that numerical experiments suggest that this does not change for the arithmetic average and a nonzero strike. Under the sequential construction, however, the variance is spread across all coordinates and the truncation dimension grows approximately proportional to $d$ (about $0.8d$ in @tbl-effdim).
+
+The truncation dimension depends solely on the integrand, i.e. the payoff and the path construction. The chosen points only determine how accurately the coordinates are integrated. This explains the strong gap between the two constructions, but it does not explain why Sobol and generalized Halton still beat MC under the sequential construction. Following @lecuyer2009, this may be explained by the effective dimension in the *superposition* sense. Whereas the truncation variance ratio of order $s$ measures the share of variance captured by the first $s$ coordinates jointly, the superposition variance ratio measures the share captured by all projections onto at most $s$ coordinates, irrespective of which coordinates these are. Analyzing the superposition dimension further is beyond the scope of this thesis. 
+
+
+# Conclusion {#sec-conclusion}
+
+In this thesis we compared standard Monte Carlo with Randomized Quasi-Monte Carlo for pricing a discretely monitored arithmetic Asian call option in the Black--Scholes model, using the Halton, generalized Halton and Sobol point sets, the sequential and the Brownian bridge constructions and dimensions ranging from 1 to 252. We used the closed-form solution of the geometric Asian call option to validate the soundness of our implementation. 
+
+RQMC can beat MC at every dimension we considered, but the magnitude depends strongly on the chosen path construction. For $d = 1$, RQMC reduces the variance by better than three orders of magnitude. Under the sequential construction, this advantage shrinks steadily as $d$ grows. At $d = 252$, Sobol and generalized Halton still beat MC whereas the plain Halton sequence becomes less efficient than MC at this dimension and $n=2^{16}$. Under the Brownian bridge, all three point sets remain far more efficient than MC, with convergence rates well above $\frac12$ and VRFs that decline only mildly from $d=12$ onward.
+
+The truncation dimension offers an explanation for the divergence between both constructions. Under the bridge, the first seven coordinates explain 99% of the variance for every $d \geq 12$, so RQMC effectively integrates a low-dimensional function in the coordinates where all three point sets are well distributed. Under the sequential construction, the truncation dimension grows roughly proportional to $d$ and the remaining advantage over MC could be explained by the effective dimension in the superposition sense. 
+
+Our results are subject to a number of limitations. First, all point sets were randomized by the same random shift modulo 1 and both Halton variants use a single fixed digital shift. Second, the experiment covers a single at-the-money parameter set, and finally, we did not analyze the superposition dimension. Natural extensions could be to include the principal component analysis (PCA) construction as a way to maximize the share of the Brownian path's variance in the leading coordinates (see @glasserman2004, Section 3.1), to use tailored randomizations to better preserve or even improve the efficiency of the estimators and to use the closed-form geometric Asian call as a control variate by exploiting the strong correlation between both the geometric and arithmetic payoff [@kemna1990] (see also @glasserman2004, Example 4.1.2).
+
+\newpage
+
+\appendix
+
+# Code {#sec-code}
+
+All code is written in `R` [@rcore2026] and available at [git-link-placeholder]. It consists of three files in the folder `R_scripts/`.
+
+**`functions.R`**
+
+The building blocks of the estimators:
+
+- **`base_params`**: the base-case (and default) parameters $S_0, K, r, \sigma, T$.
+- **`check_model()`**: checks the model parameters and stops with an error message if they are invalid.
+- **`qmc_points()`**: generates the first $n$ points of the $d$-dimensional Halton, generalized Halton or Sobol sequence.
+- **`ghalton_points()`**: wraps `qrng::ghalton()` for both Halton variants and freezes its built-in random digital shift with a fixed seed.
+- **`sobol_points()`**: wraps `qrng::sobol()`; unscrambled by default, so the first point is the origin.
+- **`cp_rotation()`**: applies the random shift modulo 1 (Section \ref{sec-rqmc}) and moves values that land exactly on $0$ to $2^{-53}$, so that `qnorm()` stays finite.
+- **`paths()`**: turns standard normal variates into Brownian paths, sequentially and via the Brownian bridge (Section \ref{sec-path-construction}).
+- **`payoff()`**: computes the discounted arithmetic and geometric Asian call payoffs of each path.
+- **`geometric_price()`**: computes the closed-form price of the geometric Asian call \eqref{eq-tpp-geom}, our validation benchmark.
+- **`unexplained_share()`**: estimates the share of the payoff variance not explained by the first $s$ coordinates (Section \ref{sec-effective-dimension}).
+
+
+**`experiments.R`**
+
+Sets the experimental design of Section \ref{sec-numerical-exp} (`dims`, `ns`, `M`), defines one function and runs all experiments (see *Reproducing the results* below):
+
+- **`run_experiment()`**: for one point set, dimension and path construction, generates $M$ independent replicates (independent draws for MC, independent random shifts of one fixed point set for RQMC) and returns the arithmetic and geometric price estimates at every $n = 2^8,\dots,2^{16}$.
+
+
+**`analysis.R`**
+
+Summarizes the runs and produces all tables and figures of Section \ref{sec-numerical-exp}:
+
+- **`summarise_runs()`**: aggregates the replicates into the estimate, the standard deviation of an $n$-point estimate, the standard error and the 95% confidence interval for each point set, dimension, construction and $n$.
+- **`add_vrf()`**: adds the variance reduction factor, with $\sigma_f^2$ estimated from the MC runs.
+- **`vrf_table()`**: tabulates the VRFs at $n = 2^{16}$.
+- **`rates()`** and **`rates_table()`**: fit and tabulate the empirical convergence rates (negative log-log slope of $\hat{\sigma}_n$ against $n$).
+- **`coverage()`**: computes the share of confidence intervals that contain the exact geometric price.
+- **`price_table()`**: tabulates the exact geometric price and the arithmetic MC and RQMC prices at $n = 2^{16}$.
+- **`plot_validation()`**: plots the estimates with their confidence bands against the exact price.
+- **`plot_error()`**: plots $\hat{\sigma}_n$ against $n$.
+- **`plot_vrf()`**: plots the VRFs against the dimension.
+- **`truncation_dim()`**: computes the truncation dimension $d_t$ from the unexplained shares (99% level).
+- **`plot_effective_dim()`**: plots the unexplained share against the number of leading coordinates.
+
+
+**Reproducing the results:**
+
+1. Install and load the following `R` packages:
+   - `qrng` [@hofert2026]: the point sets (Halton, generalized Halton and Sobol).
+   - `withr`[@withr2024]: freezes the random digital shift of `qrng::ghalton()` with a fixed seed.
+   - `tidyverse` [@tidyverse2019]: data wrangling and plots in **`analysis.R`**.
+   - `knitr` [@knitr2014]: runs the `R` code when rendering.
+   - `kableExtra` [@kableExtra2024]: formats the tables.
+   - `tikzDevice` [@tikzDevice2023]: renders the figures in \LaTeX.
+   
+2. Run **`R_scripts/experiments.R`** from the project root. It calls **`run_experiment()`** for every combination of point set, dimension and construction and saves the results to `results/results100.rds`, then calls **`unexplained_share()`** for every dimension and both constructions and saves the unexplained shares to `results/effdim.rds` (about 105 minutes in total).
+
+3. Render the thesis with **Quarto**, which sources **`functions.R`** and **`analysis.R`**. This requires a \LaTeX{} installation, since the PDF is built with `pdflatex` and the figures with `tikzDevice`.
+
+**Important Note:** The `results/` folder already contains `results100.rds` and `effdim.rds`, hence `Thesis.qmd` can be rendered (step 3.) without the need to re-run **`run_experiment()`**, provided all packages from step 1. are loaded.
+
+All random numbers are seeded to make the results exactly reproducible with the same software versions. We used R version 4.6.0 and `qrng` version 0.0-11.
+
+\newpage
+
+\footnotesize
+
+## `functions.R`
+
+```{r}
+#| echo: true
+#| eval: false
+#| file: R_scripts/functions.R
+```
+
+## `experiments.R`
+
+```{r}
+#| echo: true
+#| eval: false
+#| file: R_scripts/experiments.R
+```
+
+## `analysis.R`
+
+```{r}
+#| echo: true
+#| eval: false
+#| file: R_scripts/analysis.R
+```
+
+\newpage
+
