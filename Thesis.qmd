@@ -130,13 +130,13 @@ Section \ref{sec-pricing-problem} formulates option pricing as an integration pr
 
 # The Pricing Problem {#sec-pricing-problem}
 
-We work on a filtered probability space $\left(\Omega, \mathcal{F}, (\mathcal{F}_t)_{t \in [0,T]}, \mathbb{Q}\right)$ carrying a standard $(\mathcal{F}_t)$-Brownian motion $W = (W(t))_{t \in [0,T]}$. Consider a money market account earning continuously compounded risk-free interest $r$, and a non-dividend-paying stock. Following @glasserman 2004, Section 3.2.2, under the risk-neutral measure $\mathbb{Q}$, the price dynamics of the stock are given by the stochastic differential equation
+We work on a filtered probability space $\left(\Omega, \mathcal{F}, (\mathcal{F}_t)_{t \in [0,T]}, \mathbb{Q}\right)$ carrying a standard $(\mathcal{F}_t)$-Brownian motion $W = (W(t))_{t \in [0,T]}$. Consider a money market account earning continuously compounded risk-free interest $r$, and a non-dividend-paying stock. Following @glasserman2004, Section 3.2.2, under the risk-neutral measure $\mathbb{Q}$, the price dynamics of the stock are given by the stochastic differential equation
 
 $$
 \frac{dS(t)}{S(t)} = r dt + \sigma dW(t),
 $$ {#eq-tpp-1}
 
-with $S(0)=S_0$ and constant volatility $\sigma > 0$. Under $\mathbb{Q}$ the discounted stock price $e^{-r t} S(t)$ is a martingale and the arbitrage-free price of a claim paying $H$ at maturity $T$ is its discounted expected payoff (see @glasserman 2004, Section 1.2.2)
+with $S(0)=S_0$ and constant volatility $\sigma > 0$. Under $\mathbb{Q}$ the discounted stock price $e^{-r t} S(t)$ is a martingale and the arbitrage-free price of a claim paying $H$ at maturity $T$ is its discounted expected payoff (see @glasserman2004, Section 1.2.2)
 
 $$
 V_0 = e^{-r T} \mathbb{E}_\mathbb{Q}[H].
