@@ -898,7 +898,7 @@ Under this construction, the $j$-th coordinate of the point set drives the incre
 
 ## The Brownian Bridge Construction {#sec-brownian-bridge}
 
-Since only the joint law of $\mathbf{W}$ matters, we can generate its components in any order we want, provided each is drawn from its conditional distribution, given the values already generated. The Brownian bridge construction uses this freedom to build the path by iteratively refining the path from coarse to fine, as demonstrated in @fig-bb-levels. The first coordinate determines the endpoint $W(T) = \sqrt{T}Z_1$. Each subsequent point $t_m$ is filled in between its two nearest already-generated neighbors $t_l < t_m < t_r$ with $W(t_0) = 0$. The conditional law of $W(t_m)$ given all values generated so far depends only on $W(t_l)$ and $W(t_r)$ and it is normal:
+Since only the joint law of $\mathbf{W}$ matters, we can generate its components in any order we want, provided each is drawn from its conditional distribution, given the values already generated (see @glasserman2004, Section 3.1.1). The Brownian bridge construction uses this freedom to build the path by iteratively refining the path from coarse to fine, as demonstrated in @fig-bb-levels. The first coordinate determines the endpoint $W(T) = \sqrt{T}Z_1$. Each subsequent point $t_m$ is filled in between its two nearest already-generated neighbors $t_l < t_m < t_r$ with $W(t_0) = 0$. The conditional law of $W(t_m)$ given all values generated so far depends only on $W(t_l)$ and $W(t_r)$ and it is normal:
 
 $$
 W(t_m) = \frac{(t_r - t_m) W(t_l) + (t_m - t_l) W(t_r)}{t_r - t_l} + \sqrt{\frac{(t_m - t_l) (t_r - t_m)}{t_r - t_l}} Z_k,
