@@ -1,5 +1,5 @@
 ---
-title: "Monte Carlo and Quasi-Monte Carlo Integration"
+title: "Path Construction and Effective Dimension in Randomized Quasi-Monte Carlo"
 subtitle: "Pricing Discretely Monitored Arithmetic Asian Call Options in the Black--Scholes Model"
 author: "Bischoy Bert"
 date: today
